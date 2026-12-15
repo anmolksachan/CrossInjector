@@ -6,11 +6,11 @@ replaces the original single-file reflection check.
 
 The guiding principle: a reflected string is NOT a vulnerability. Findings
 carry an explicit confidence level backed by evidence (where input reflected,
-in what context, which characters survived, and - in later milestones - whether
-a browser actually executed it).
+in what context, which characters survived, and whether a real browser actually
+executed it).
 """
 
-__version__ = "2.0.0-dev"
+__version__ = "2.0.0"
 __author__ = "Anmol K Sachan (@FR13ND0x7F)"
 __license__ = "MIT"
 

@@ -13,15 +13,16 @@ Grounded in each project's own docs/source (see notes). Used to prioritize, not 
 |---|---|---|---|---|
 | Canary reflection localization | yes | yes | yes (`n45ht` canary) | **yes** |
 | Context classification | yes (body/attr/script/JSONP) | yes (html/attr/script/comment) | yes (body/attr/script) | **yes (+ template/unquoted/style)** |
-| Character/efficiency analysis | abstraction-based | Levenshtein 0-100 score | — | **per-char survival matrix** |
+| Character/efficiency analysis | abstraction-based | Levenshtein 0-100 score | - | **per-char survival matrix** |
 | Context-aware payloads | yes | yes (fuzzing engine) | yes | **yes (matrix-filtered)** |
-| Browser verification | headless (popup/DOM/fetch) | — | Playwright | **yes (Playwright, M2)** |
-| DOM-XSS source/sink | yes (`--deep-domxss`) | yes (parsing) | yes | planned (M3) |
-| Stored XSS | yes (2-URL mode) | — | — | planned (M5) |
-| Blind/OAST | yes | — | — | planned (M5, opt-in) |
-| WAF detection | BAV | yes | — | planned (M6) |
-| Crawling / param mining | yes | yes | — | planned (M4) |
-| Reporting formats | JSON etc. | text | — | JSON/JSONL now; SARIF/MD/HTML (M6) |
+| Browser verification | headless (popup/DOM/fetch) | - | Playwright | **yes (Playwright, M2)** |
+| DOM-XSS source/sink | yes (`--deep-domxss`) | yes (parsing) | yes | **yes (AST taint + fragment verify, M3)** |
+| Stored XSS | yes (2-URL mode) | - | - | **yes (M5)** |
+| Blind/OAST | yes | - | - | **yes (opt-in, operator collector, M5)** |
+| WAF detection | BAV | yes | - | **yes (passive + active probe, M6)** |
+| Crawling / param mining | yes | yes | - | **yes (scope-bound crawler + forms, M4)** |
+| Reporting formats | JSON etc. | text | - | **JSON/JSONL/SARIF/MD/HTML (M6)** |
+| Injection vectors | many | GET | GET | **GET/header/cookie/path/POST + DOM (M4)** |
 | Evidence-based confidence tiers | partial (tags) | score only | "no FP" claim | **explicit REFLECTED→VERIFIED** |
 
 Notes: Dalfox verifies at the DOM/AST level in a headless browser and tags findings
@@ -55,36 +56,49 @@ matrix** feeding both payload selection and confidence.
 - DOM-write / network-fetch sinks beyond dialogs; Firefox/WebKit CI coverage;
   a persistent page pool for throughput.
 
-## Milestone 3 - DOM-XSS intelligence
+## Milestone 3 - DOM-XSS intelligence (DONE)
 
-- Source/sink model (`location.*`, `document.URL`, `postMessage`, `innerHTML`,
-  `document.write`, `eval`, `setTimeout(string)`, framework sinks, ...).
-- Prefer JS AST parsing over regex; bounded first-party bundle analysis with size/origin limits.
-- Fragment/`#`-driven taint with browser confirmation.
+- AST source/sink taint (`crossinjector/domstatic.py`) via esprima: sources
+  (`location.*`, `document.URL/referrer/cookie`, `window.name`, ...) into sinks
+  (`innerHTML`/`outerHTML`, `document.write`, `eval`/`Function`, `setTimeout(str)`,
+  `insertAdjacentHTML`, jQuery `html`/`append`, ...). Regex fallback without esprima.
+- Bounded, same-scope external-script analysis; fragment-driven dynamic
+  confirmation in the browser (`domdynamic.py`).
+- Follow-ups: framework-sink catalogues, `postMessage` taint, bundle source maps.
 
-## Milestone 4 - Discovery & input surface
+## Milestone 4 - Discovery & input surface (DONE)
 
-- POST (urlencoded/multipart/JSON/nested/XML), headers, cookies, path, fragment, form inputs.
-- Parameter mining (HTML/JS extraction, wordlists), light crawling.
-- Raw-request / HAR / OpenAPI / Postman import.
+- Vectors: GET, header, cookie, path segment, POST field (`points.py`); one shared
+  reflection->context->matrix->verify flow. Browser-reproducible PoCs for GET/
+  header/cookie/path.
+- Light scope-bound crawler with link + form discovery (`crawl.py`).
+- Follow-ups: multipart/JSON/nested bodies, wordlist param mining, raw-request/
+  HAR/OpenAPI import.
 
-## Milestone 5 - Stored XSS + optional OAST
+## Milestone 5 - Stored XSS + optional OAST (DONE)
 
-- Submit/retrieve workflow with configurable verification URLs; delayed checks.
-- OAST: operator-configured callback only, unique interaction ids, no default public service.
-- Both strictly opt-in; never create destructive records without explicit config.
+- Stored submit/detect workflow across two endpoints; STORED requires execution
+  on the read page (`stored.py`).
+- OAST: operator-configured callback only, unique interaction ids, no default
+  public service; LocalCollector for labs + `OastProvider.check` integration
+  point (`oast.py`). Both opt-in.
+- Follow-ups: delayed/async stored checks, interactsh/Collaborator adapters.
 
-## Milestone 6 - WAF intel, reporting, integrations
+## Milestone 6 - WAF intel & reporting (DONE)
 
-- WAF/filter fingerprinting; conservative adaptive throttling/backoff (no flooding/evasion-for-concealment).
-- SARIF, Markdown, HTML reports; Python library API; optional REST/MCP.
-- Scan profiles, request budgets, resumable checkpoints, concurrency with per-host rate limits.
+- Passive WAF fingerprinting + optional active blocking probe (`waf.py`),
+  observe-only (no evasion).
+- SARIF 2.1.0, Markdown, self-contained HTML reports (`report.py`); Python
+  library API throughout.
+- Follow-ups: adaptive throttling, resumable checkpoints, REST/MCP surface.
 
-## Milestone 7 - Benchmarking
+## Milestone 7 - Benchmarking (DONE)
 
-- Controlled targets only (OWASP-style labs, local fixtures).
-- Measure TP/FP/FN, coverage by class, request count, duration, reproducibility vs Dalfox/XSSRush
-  under equivalent budgets. No manipulated conditions; publish method with results.
+- Ground-truth local fixtures with a known-answer manifest; confusion matrix
+  (TP/FP/FN/TN), precision/recall/F1, requests, timing (`benchmark.py`,
+  `crossinjector-bench`). On the bundled fixtures: P=R=F1=1.00, zero FPs.
+- Best-effort Dalfox side-by-side when installed (not validated in CI here).
+- Follow-ups: OWASP-style lab corpora, validated competitor runs under equal budgets.
 
 ## Non-goals / guardrails
 

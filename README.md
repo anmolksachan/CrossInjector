@@ -12,7 +12,7 @@ detection engine whose guiding principle is simple:
 The original flat "payload appears in response => VULNERABLE" approach produces
 false positives. CrossInjector v2 instead localizes where input reflects, classifies
 the rendering **context**, measures which characters survive **unencoded**, and only
-then decides whether exploitation is even possible — reserving a "confirmed" verdict
+then decides whether exploitation is even possible - reserving a "confirmed" verdict
 for real browser execution.
 
 > Use CrossInjector only against targets you are explicitly authorized to test.
@@ -33,7 +33,7 @@ for real browser execution.
 The **character-reflection matrix** is the core idea: for each dangerous character
 (`< > " ' \` ( ) / ; = { }`) the engine records whether it survived *literally*,
 was *encoded*, or was *stripped*. Payloads whose required characters did not survive
-are never suggested — which removes both false positives and wasted requests.
+are never suggested - which removes both false positives and wasted requests.
 
 ## Architecture
 
@@ -83,7 +83,10 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e .            # installs the `crossinjector` command + requests
 pip install -e '.[cli]'     # add coloured output
 pip install -e '.[test]'    # add pytest to run the suite
+pip install -e '.[dom]'     # AST-based DOM analysis (esprima)
 pip install -e '.[browser]' && playwright install chromium   # browser verification
+# everything:
+pip install -e '.[cli,test,dom,browser]' && playwright install chromium
 ```
 
 ## Usage
@@ -103,6 +106,20 @@ crossinjector -u 'http://127.0.0.1:8000/?q=1' --allow-private
 
 # browser-verify findings in real headless Chromium (promotes PROBABLE -> VERIFIED)
 crossinjector -u 'https://target/search?q=1' --browser --format json
+
+# more vectors + DOM analysis + crawl + WAF check, HTML report
+crossinjector -u 'https://target/?q=1' --headers --cookies --path --post \
+  --dom --crawl 1 --waf --browser --format html -o report.html
+
+# stored XSS: submit a field at one URL, detect it at another
+crossinjector -u 'https://target/comment' --stored-read 'https://target/thread' \
+  --stored-field body --browser
+
+# blind XSS beacons to your own collector (interactsh/Collaborator/webhook)
+crossinjector -u 'https://target/?q=1' --oast-url 'https://xxxx.oast.example'
+
+# benchmark against the bundled ground-truth fixtures
+crossinjector-bench            # add --browser to score at the VERIFIED threshold
 ```
 
 ### CLI reference (v2 engine)
@@ -115,6 +132,16 @@ crossinjector -u 'https://target/search?q=1' --browser --format json
 | `--scope-host` | allowed host (repeatable); default = hosts of the seeds |
 | `--allow-subdomains` | also allow subdomains of scope hosts |
 | `--allow-private` | permit private/loopback targets (local labs only) |
+| `--dom` | static DOM source→sink analysis (+ fragment verification with `--browser`) |
+| `--no-get` | do not test GET query parameters |
+| `--headers` / `--header-name` | test reflected headers (defaults, or named) |
+| `--cookies` / `--cookie-name` | test cookie reflection |
+| `--path` | test a trailing path segment |
+| `--post` / `--post-param` | test POST body fields (named, or from the query) |
+| `--crawl DEPTH` / `--max-pages` | crawl same-scope links/forms before scanning |
+| `--waf` | fingerprint any WAF/filter on the target first |
+| `--stored-read` / `--stored-field` / `--stored-get` | stored-XSS submit→detect workflow |
+| `--oast-url` | plant blind-XSS beacons to your operator-run collector |
 | `--browser` | verify PROBABLE findings by executing them in headless Chromium/Firefox/WebKit |
 | `--browser-engine` | `chromium` (default), `firefox`, `webkit` |
 | `--browser-timeout` | per-PoC navigation timeout (ms) |
@@ -122,7 +149,7 @@ crossinjector -u 'https://target/search?q=1' --browser --format json
 | `-H, --header` | extra request header `Name: value` (repeatable) |
 | `--proxy` | proxy URL (e.g. Burp at `http://127.0.0.1:8080`) |
 | `--insecure` | skip TLS verification |
-| `--format` | `pretty` (default), `json`, `jsonl` |
+| `--format` | `pretty` (default), `json`, `jsonl`, `sarif`, `md`, `html` |
 | `-o, --output` | write findings to a file |
 | `--show-matrix` | (pretty) show surviving characters per finding |
 
@@ -140,12 +167,23 @@ Exit code is `1` if any **confirmed** finding exists, else `0`.
    `verified` finding requires an actual execution event (a dialog/console carrying
    the unique exec marker), and the reproducible `poc_url` is recorded as evidence.
 
-## Supported injection points
+## Capabilities
 
-- **Milestone 1 (now):** GET query parameters, fully evidence-based.
-- **Planned:** POST (urlencoded / multipart / JSON / nested), headers, cookies,
-  path segments, URL fragments, HTML form inputs. The pipeline stages are vector-agnostic
-  by design, so these reuse the same reflection → context → matrix flow.
+- **Reflected XSS** across GET params, headers, cookies, path segments and POST
+  fields - one shared reflection → context → matrix → verify flow per vector.
+- **DOM XSS** - static AST source→sink taint analysis plus fragment-driven browser
+  confirmation (payload never touches the server).
+- **Stored XSS** - submit at one endpoint, detect/execute at another; `STORED`
+  requires real execution on the read page.
+- **Blind XSS (OAST)** - opt-in beacons to an operator-run collector; no default
+  callback, unique per-probe interaction ids.
+- **Browser verification** - headless Chromium/Firefox/WebKit promotes `PROBABLE`
+  to `VERIFIED` only on a real execution event, with a reproducible PoC.
+- **Discovery** - scope-bound crawler with link and form extraction.
+- **WAF fingerprinting** - passive signatures + an optional active blocking probe.
+- **Reporting** - pretty, JSON, JSONL, SARIF 2.1.0, Markdown, self-contained HTML.
+- **Benchmarking** - `crossinjector-bench` scores detection against ground-truth
+  local fixtures (precision/recall/F1, false positives counted).
 
 ## Roadmap
 
@@ -170,7 +208,7 @@ for the Selenium-based cookie/fragment checks not yet ported. Install its extras
 
 New detectors, contexts, sources/sinks, and verification strategies are meant to be
 pluggable. Run the suite with `pytest` before sending a change. Please keep the
-evidence-based confidence model intact — do not let a raw reflection become a confirmed
+evidence-based confidence model intact - do not let a raw reflection become a confirmed
 finding.
 
 ## License
