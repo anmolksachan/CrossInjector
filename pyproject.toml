@@ -20,6 +20,8 @@ dependencies = [
 legacy = ["selenium>=4.0", "webdriver-manager>=4.0", "beautifulsoup4>=4.12", "termcolor>=2.0"]
 # browser verification (then run: playwright install chromium)
 browser = ["playwright>=1.40"]
+# AST-based DOM source/sink analysis (falls back to regex if absent)
+dom = ["esprima>=4.0"]
 # cli colour output
 cli = ["termcolor>=2.0"]
 # test suite

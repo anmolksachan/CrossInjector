@@ -26,6 +26,17 @@ def app(environ, start_response):
         body = f'<html><body><input value="{q}"></body></html>'
     elif path == "/js":
         body = f'<html><body><script>var u="{q}";</script></body></html>'
+    elif path == "/dom_sink":
+        # classic DOM XSS: fragment flows into innerHTML
+        body = ("<html><body><div id=o></div><script>"
+                "var h=decodeURIComponent(location.hash.slice(1));"
+                "document.getElementById('o').innerHTML=h;"
+                "</script></body></html>")
+    elif path == "/dom_safe":
+        # source into a safe sink (textContent) - must NOT be flagged
+        body = ("<html><body><div id=o></div><script>"
+                "document.getElementById('o').textContent=location.hash;"
+                "</script></body></html>")
     else:
         body = "<html><body><div>static</div></body></html>"
     start_response("200 OK", [("Content-Type", "text/html; charset=utf-8")])

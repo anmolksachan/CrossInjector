@@ -28,6 +28,9 @@ class Context(str, Enum):
     # style / url
     STYLE_BLOCK = "style_block"        # <style> HERE </style>
 
+    # client-side only: a JS source flows into a JS sink (no server reflection)
+    DOM = "dom"
+
     # not reflected / could not classify
     NONE = "none"
     UNKNOWN = "unknown"

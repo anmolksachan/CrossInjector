@@ -89,6 +89,10 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--allow-private", action="store_true",
                     help="permit private/loopback targets (local labs only)")
 
+    dt = p.add_argument_group("detection")
+    dt.add_argument("--dom", action="store_true",
+                    help="static DOM source->sink analysis (+ fragment verification with --browser)")
+
     br = p.add_argument_group("browser verification")
     br.add_argument("--browser", action="store_true",
                     help="verify PROBABLE findings by executing them in a headless browser")
@@ -154,13 +158,15 @@ def main(argv: list[str] | None = None) -> int:
                                        timeout_ms=args.browser_timeout,
                                        headless=not args.browser_headful)
 
+    scan_kwargs = dict(client=client, scan_dom=args.dom)
+
     findings: list[Finding] = []
     try:
         if verifier is not None:
             with verifier as v:
-                findings = run(Scanner(client=client, verifier=v))
+                findings = run(Scanner(verifier=v, **scan_kwargs))
         else:
-            findings = run(Scanner(client=client))
+            findings = run(Scanner(**scan_kwargs))
     finally:
         client.close()
 

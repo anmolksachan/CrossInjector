@@ -16,9 +16,11 @@ Per parameter:
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass, field
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from dataclasses import dataclass
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
+from . import domdynamic, domstatic
+from .contexts import Context
 from .findings import Confidence, Finding
 from .http_client import HttpClient
 from .markers import make_marker
@@ -57,8 +59,10 @@ def _exec_mark() -> str:
 class Scanner:
     client: HttpClient
     scan_get: bool = True
+    scan_dom: bool = False
     verifier: object | None = None   # a BrowserVerifier (optional); promotes PROBABLE -> VERIFIED
     max_verify_candidates: int = 4
+    max_external_scripts: int = 8
 
     def scan_url(self, url: str) -> list[Finding]:
         findings: list[Finding] = []
@@ -67,6 +71,71 @@ class Scanner:
                 f = self._scan_get_param(url, name)
                 if f:
                     findings.append(f)
+        if self.scan_dom:
+            findings.extend(self._scan_dom(url))
+        return findings
+
+    # ------------------------------------------------------------------ DOM
+    def _scan_dom(self, url: str) -> list[Finding]:
+        try:
+            resp = self.client.get(url)
+        except Exception:
+            return []
+
+        flows = list(domstatic.analyze_html(resp.text))
+
+        # external, same-scope scripts (bounded)
+        fetched = 0
+        for origin, code, src in domstatic.iter_scripts(resp.text):
+            if not src or fetched >= self.max_external_scripts:
+                continue
+            abs_url = urljoin(url, src)
+            if not self.client.scope.is_in_scope(abs_url):
+                continue
+            try:
+                sresp = self.client.get(abs_url)
+            except Exception:
+                continue
+            fetched += 1
+            flows.extend(domstatic.analyze_js(sresp.text, abs_url))
+
+        findings = [
+            Finding(
+                url=url, parameter=f.source, vector="dom", context=Context.DOM,
+                confidence=Confidence.PROBABLE, payload=None,
+                evidence={"sink": f.sink, "sink_category": f.category,
+                          "line": f.line, "snippet": f.snippet, "script": f.origin,
+                          "engine": "ast" if domstatic.HAVE_ESPRIMA else "regex"},
+                note=f"static DOM flow: {f.source} -> {f.sink}; "
+                     "dynamic verification required to confirm execution",
+            )
+            for f in flows
+        ]
+
+        # dynamic confirmation via the URL fragment (pure client-side)
+        if self.verifier is not None:
+            mark = _exec_mark()
+            hit = domdynamic.verify_fragment(self.verifier, url, mark)
+            if hit is not None:
+                upgraded = False
+                for fnd in findings:
+                    if fnd.evidence.get("sink_category") in ("html", "exec"):
+                        fnd.confidence = Confidence.VERIFIED
+                        fnd.payload = hit.payload
+                        fnd.evidence["poc_url"] = hit.poc_url
+                        fnd.evidence["verify_sink"] = hit.sink
+                        fnd.note = f"browser-verified DOM execution via {hit.sink}"
+                        upgraded = True
+                        break
+                if not upgraded:
+                    findings.append(Finding(
+                        url=url, parameter="location.hash (fragment)", vector="dom",
+                        context=Context.DOM, confidence=Confidence.VERIFIED,
+                        payload=hit.payload,
+                        evidence={"poc_url": hit.poc_url, "verify_sink": hit.sink,
+                                  "sink_category": "html"},
+                        note=f"browser-verified DOM execution via {hit.sink}",
+                    ))
         return findings
 
     def _scan_get_param(self, url: str, name: str) -> Finding | None:
