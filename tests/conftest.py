@@ -104,6 +104,31 @@ def server():
     srv.shutdown()
 
 
+_STORE = {"comment": ""}
+
+
+def stored_app(environ, start_response):
+    path = environ.get("PATH_INFO", "/")
+    if path == "/save":
+        _STORE["comment"] = _post_body(environ).get("comment", [""])[0]
+        body = "saved"
+    elif path == "/show":
+        body = f"<html><body><div>{_STORE['comment']}</div></body></html>"
+    else:
+        body = "<html><body>ok</body></html>"
+    start_response("200 OK", [("Content-Type", "text/html; charset=utf-8")])
+    return [body.encode("utf-8")]
+
+
+@pytest.fixture
+def stored_server():
+    srv = make_server("127.0.0.1", 0, stored_app, handler_class=_Quiet)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    _STORE["comment"] = ""
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+
+
 @pytest.fixture(scope="session")
 def crawl_server():
     srv = make_server("127.0.0.1", 0, crawl_app, handler_class=_Quiet)

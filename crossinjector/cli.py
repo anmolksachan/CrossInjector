@@ -109,6 +109,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="crawl same-scope links/forms to DEPTH before scanning")
     dt.add_argument("--max-pages", type=int, default=50, help="crawl page budget")
 
+    st = p.add_argument_group("stored / out-of-band")
+    st.add_argument("--stored-read", metavar="URL",
+                    help="read endpoint where a submitted value surfaces (stored-XSS mode)")
+    st.add_argument("--stored-field", default="q",
+                    help="field submitted for stored XSS (default: q)")
+    st.add_argument("--stored-get", action="store_true",
+                    help="submit the stored payload via a GET param instead of POST")
+    st.add_argument("--oast-url", metavar="BASE",
+                    help="operator-run collector base URL; plant blind-XSS beacons on GET params")
+
     br = p.add_argument_group("browser verification")
     br.add_argument("--browser", action="store_true",
                     help="verify PROBABLE findings by executing them in a headless browser")
@@ -212,6 +222,36 @@ def main(argv: list[str] | None = None) -> int:
                 gurl = form.action + sep + urlencode({f: "cinjform" for f in form.fields})
                 sc = Scanner(client=client, verifier=v, scan_get=True)
                 results += run_scanner(sc, [gurl])
+        # stored XSS: submit on each seed, detect on the read endpoint
+        if args.stored_read:
+            from .points import GetParam, PostParam
+            from .stored import StoredScanner
+            ss = StoredScanner(client=client, verifier=v)
+            for url in urls:
+                submit = (GetParam(url, args.stored_field) if args.stored_get
+                          else PostParam(url, args.stored_field))
+                try:
+                    f = ss.scan(submit, args.stored_read)
+                except Exception as e:
+                    print(colored(f"[ERROR] stored {url}: {e}", "yellow"), file=sys.stderr)
+                    continue
+                if f:
+                    results.append(f)
+        # blind XSS: plant beacons; the operator confirms hits on their collector
+        if args.oast_url:
+            from .oast import OastProvider, new_interaction_id
+            from .urlutils import iter_query_params, set_query_param
+            provider = OastProvider(callback_base=args.oast_url)
+            for url in targets:
+                for param in iter_query_params(url):
+                    iid = new_interaction_id()
+                    try:
+                        client.get(set_query_param(url, param, provider.payloads(iid)[0]))
+                    except Exception:
+                        pass
+                    print(colored(f"[oast] planted {iid} at {param}@{url} "
+                                  f"-> watch {args.oast_url} for this id", "cyan"),
+                          file=sys.stderr)
         return results
 
     findings: list[Finding] = []
