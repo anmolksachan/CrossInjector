@@ -16,6 +16,7 @@ from .findings import Finding, to_json, to_jsonl
 from .http_client import HttpClient
 from .pipeline import Scanner
 from .points import DEFAULT_HEADERS
+from .report import to_html, to_markdown, to_sarif
 from .scope import Scope, ScopeError
 
 try:
@@ -108,6 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
     dt.add_argument("--crawl", type=int, metavar="DEPTH", default=0,
                     help="crawl same-scope links/forms to DEPTH before scanning")
     dt.add_argument("--max-pages", type=int, default=50, help="crawl page budget")
+    dt.add_argument("--waf", action="store_true",
+                    help="fingerprint any WAF/filter on the target before scanning")
 
     st = p.add_argument_group("stored / out-of-band")
     st.add_argument("--stored-read", metavar="URL",
@@ -137,7 +140,9 @@ def build_parser() -> argparse.ArgumentParser:
     ht.add_argument("--insecure", action="store_true", help="skip TLS verification")
 
     out = p.add_argument_group("output")
-    out.add_argument("--format", choices=["pretty", "json", "jsonl"], default="pretty")
+    out.add_argument("--format",
+                     choices=["pretty", "json", "jsonl", "sarif", "md", "html"],
+                     default="pretty")
     out.add_argument("-o", "--output", help="write findings to a file")
     out.add_argument("--show-matrix", action="store_true",
                      help="(pretty) show surviving characters per finding")
@@ -256,6 +261,13 @@ def main(argv: list[str] | None = None) -> int:
 
     findings: list[Finding] = []
     try:
+        if args.waf:
+            from . import waf as wafmod
+            for url in urls:
+                r = wafmod.probe(client, url)
+                desc = ", ".join(r.names) if r.names else "none detected"
+                block = (f"; blocking (HTTP {r.block_status})" if r.blocking else "")
+                print(colored(f"[waf] {url}: {desc}{block}", "cyan"), file=sys.stderr)
         if verifier is not None:
             with verifier as v:
                 findings = do_all(v)
@@ -264,12 +276,9 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         client.close()
 
-    if args.format == "json":
-        rendered = to_json(findings)
-    elif args.format == "jsonl":
-        rendered = to_jsonl(findings)
-    else:
-        rendered = None
+    renderers = {"json": to_json, "jsonl": to_jsonl, "sarif": to_sarif,
+                 "md": to_markdown, "html": to_html}
+    rendered = renderers[args.format](findings) if args.format in renderers else None
 
     if rendered is not None:
         if args.output:

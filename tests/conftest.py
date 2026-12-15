@@ -137,3 +137,22 @@ def crawl_server():
     _, port = srv.server_address
     yield f"http://127.0.0.1:{port}"
     srv.shutdown()
+
+
+def waf_app(environ, start_response):
+    q = parse_qs(environ.get("QUERY_STRING", "")).get("q", [""])[0]
+    blocked = "<" in q or "script" in q.lower()
+    status = "403 Forbidden" if blocked else "200 OK"
+    body = "blocked by filter" if blocked else f"<html><body>{q}</body></html>"
+    start_response(status, [("Content-Type", "text/html")])
+    return [body.encode("utf-8")]
+
+
+@pytest.fixture(scope="session")
+def waf_server():
+    srv = make_server("127.0.0.1", 0, waf_app, handler_class=_Quiet)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    _, port = srv.server_address
+    yield f"http://127.0.0.1:{port}"
+    srv.shutdown()
