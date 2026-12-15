@@ -29,6 +29,7 @@ test = ["pytest>=8.0"]
 
 [project.scripts]
 crossinjector = "crossinjector.cli:main"
+crossinjector-bench = "crossinjector.benchmark:main"
 
 [tool.setuptools.packages.find]
 include = ["crossinjector*"]
