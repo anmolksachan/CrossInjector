@@ -28,7 +28,7 @@ class FakeVerifier:
     def __init__(self):
         self.calls = []
 
-    def verify(self, url, mark):
+    def verify(self, url, mark, headers=None, cookies=None):
         self.calls.append((url, mark))
         return VerificationResult(executed=str(mark) in url, engine="fake",
                                   sink="dialog:alert", poc_url=url)

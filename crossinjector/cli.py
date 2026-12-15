@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import argparse
 import sys
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from . import __author__, __version__
 from .findings import Finding, to_json, to_jsonl
 from .http_client import HttpClient
 from .pipeline import Scanner
+from .points import DEFAULT_HEADERS
 from .scope import Scope, ScopeError
 
 try:
@@ -89,9 +90,24 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--allow-private", action="store_true",
                     help="permit private/loopback targets (local labs only)")
 
-    dt = p.add_argument_group("detection")
+    dt = p.add_argument_group("detection / vectors")
     dt.add_argument("--dom", action="store_true",
                     help="static DOM source->sink analysis (+ fragment verification with --browser)")
+    dt.add_argument("--no-get", action="store_true", help="do not test GET query parameters")
+    dt.add_argument("--headers", action="store_true", help="test common reflected headers")
+    dt.add_argument("--header-name", action="append", default=[],
+                    help="header to test (repeatable; implies --headers)")
+    dt.add_argument("--cookies", action="store_true", help="test cookie reflection")
+    dt.add_argument("--cookie-name", action="append", default=[],
+                    help="cookie name to test (repeatable; implies --cookies)")
+    dt.add_argument("--path", action="store_true", help="test a trailing path segment")
+    dt.add_argument("--post", action="store_true",
+                    help="test POST body params (names from --post-param or the query)")
+    dt.add_argument("--post-param", action="append", default=[],
+                    help="POST field to test (repeatable; implies --post)")
+    dt.add_argument("--crawl", type=int, metavar="DEPTH", default=0,
+                    help="crawl same-scope links/forms to DEPTH before scanning")
+    dt.add_argument("--max-pages", type=int, default=50, help="crawl page budget")
 
     br = p.add_argument_group("browser verification")
     br.add_argument("--browser", action="store_true",
@@ -136,9 +152,9 @@ def main(argv: list[str] | None = None) -> int:
         proxies={"http": args.proxy, "https": args.proxy} if args.proxy else None,
         verify_tls=not args.insecure,
     )
-    def run(scanner: Scanner) -> list[Finding]:
+    def run_scanner(scanner: Scanner, target_urls: list[str]) -> list[Finding]:
         out: list[Finding] = []
-        for url in urls:
+        for url in target_urls:
             try:
                 out.extend(scanner.scan_url(url))
             except ScopeError as e:
@@ -158,15 +174,53 @@ def main(argv: list[str] | None = None) -> int:
                                        timeout_ms=args.browser_timeout,
                                        headless=not args.browser_headful)
 
-    scan_kwargs = dict(client=client, scan_dom=args.dom)
+    # vector selection
+    want_headers = args.headers or bool(args.header_name)
+    want_cookies = args.cookies or bool(args.cookie_name)
+    want_post = args.post or bool(args.post_param)
+    base_opts = dict(
+        scan_get=not args.no_get, scan_headers=want_headers,
+        scan_cookies=want_cookies, scan_path=args.path, scan_post=want_post,
+        scan_dom=args.dom,
+        header_names=tuple(args.header_name) or DEFAULT_HEADERS,
+        cookie_names=tuple(args.cookie_name) or ("xss",),
+        post_params=tuple(args.post_param),
+    )
+
+    # optional crawl: expand seeds with discovered URLs + forms
+    targets = list(urls)
+    forms = []
+    if args.crawl > 0:
+        from .crawl import Crawler
+        cr = Crawler(client=client, depth=args.crawl, max_pages=args.max_pages).crawl(urls)
+        for u in cr.get_urls:
+            if u not in targets:
+                targets.append(u)
+        forms = cr.forms
+        print(colored(f"[crawl] {len(cr.visited)} pages, {len(cr.get_urls)} param URLs, "
+                      f"{len(forms)} forms", "cyan"), file=sys.stderr)
+
+    def do_all(v) -> list[Finding]:
+        results = run_scanner(Scanner(client=client, verifier=v, **base_opts), targets)
+        for form in forms:
+            if form.method == "post":
+                sc = Scanner(client=client, verifier=v, scan_get=False,
+                             scan_post=True, post_params=form.fields)
+                results += run_scanner(sc, [form.action])
+            else:
+                sep = "&" if "?" in form.action else "?"
+                gurl = form.action + sep + urlencode({f: "cinjform" for f in form.fields})
+                sc = Scanner(client=client, verifier=v, scan_get=True)
+                results += run_scanner(sc, [gurl])
+        return results
 
     findings: list[Finding] = []
     try:
         if verifier is not None:
             with verifier as v:
-                findings = run(Scanner(verifier=v, **scan_kwargs))
+                findings = do_all(v)
         else:
-            findings = run(Scanner(**scan_kwargs))
+            findings = do_all(None)
     finally:
         client.close()
 

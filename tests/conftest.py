@@ -9,10 +9,19 @@ Endpoints:
 """
 import html
 import threading
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import pytest
+
+
+def _post_body(environ):
+    try:
+        size = int(environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        size = 0
+    raw = environ["wsgi.input"].read(size).decode("utf-8", "replace") if size else ""
+    return parse_qs(raw)
 
 
 def app(environ, start_response):
@@ -20,6 +29,25 @@ def app(environ, start_response):
     path = environ.get("PATH_INFO", "/")
     if path == "/text":
         body = f"<html><body><div>{q}</div></body></html>"
+    elif path == "/header":
+        xff = environ.get("HTTP_X_FORWARDED_FOR", "")
+        body = f"<html><body><div>{xff}</div></body></html>"
+    elif path == "/cookie":
+        # lenient raw-header parse (mirrors frameworks that don't RFC-validate),
+        # so chars that survive cookie transport up to ';' are reflected
+        raw = environ.get("HTTP_COOKIE", "")
+        val = ""
+        for part in raw.split(";"):
+            part = part.strip()
+            if part.startswith("xss="):
+                val = part[4:]
+                break
+        body = f"<html><body><div>{val}</div></body></html>"
+    elif path.startswith("/path/"):
+        body = f"<html><body><div>{unquote(path[len('/path/'):])}</div></body></html>"
+    elif path == "/postecho":
+        v = _post_body(environ).get("q", [""])[0]
+        body = f"<html><body><div>{v}</div></body></html>"
     elif path == "/safe":
         body = f"<html><body><div>{html.escape(q)}</div></body></html>"
     elif path == "/attr":
@@ -48,9 +76,37 @@ class _Quiet(WSGIRequestHandler):
         pass
 
 
+def crawl_app(environ, start_response):
+    path = environ.get("PATH_INFO", "/")
+    if path == "/":
+        body = ('<html><body>'
+                '<a href="/search?q=1">search</a>'
+                '<a href="/page2">more</a>'
+                '<a href="http://evil.example/x">offsite</a>'
+                '<form action="/comment" method="post">'
+                '<input name="comment"><input name="author"></form>'
+                '</body></html>')
+    elif path == "/page2":
+        body = '<html><body><a href="/deep?id=9">deep</a></body></html>'
+    else:
+        body = "<html><body>ok</body></html>"
+    start_response("200 OK", [("Content-Type", "text/html; charset=utf-8")])
+    return [body.encode("utf-8")]
+
+
 @pytest.fixture(scope="session")
 def server():
     srv = make_server("127.0.0.1", 0, app, handler_class=_Quiet)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    _, port = srv.server_address
+    yield f"http://127.0.0.1:{port}"
+    srv.shutdown()
+
+
+@pytest.fixture(scope="session")
+def crawl_server():
+    srv = make_server("127.0.0.1", 0, crawl_app, handler_class=_Quiet)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     _, port = srv.server_address

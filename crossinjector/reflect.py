@@ -146,17 +146,26 @@ def classify_context(html: str, index: int) -> Context:
     return Context.HTML_TEXT
 
 
-def extract_region(html: str, open_marker: str, close_marker: str) -> str | None:
-    """Return the raw text reflected between two probe markers, or None if the
-    reflection was truncated (close marker missing -> a special char likely
-    broke the reflection)."""
+def extract_region(html: str, open_marker: str, close_marker: str,
+                   window: int = 0) -> str | None:
+    """Return the raw text reflected between two probe markers.
+
+    If the close marker is missing, a special char likely truncated the value
+    (e.g. a ';' ends a cookie value). With window > 0, fall back to a bounded
+    slice after the open marker so the characters that *did* survive before the
+    break are still measurable, while keeping the window tight enough that page
+    markup cannot masquerade as surviving input. Returns None when even the open
+    marker is absent, or when truncated and no window is allowed."""
     i = html.find(open_marker)
     if i < 0:
         return None
-    j = html.find(close_marker, i + len(open_marker))
-    if j < 0:
-        return None
-    return html[i + len(open_marker):j]
+    start = i + len(open_marker)
+    j = html.find(close_marker, start)
+    if j >= 0:
+        return html[start:j]
+    if window > 0:
+        return html[start:start + window]
+    return None
 
 
 def analyze_char_survival(region: str, specials: list[str] | None = None) -> CharMatrix:

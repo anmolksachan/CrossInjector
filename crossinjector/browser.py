@@ -67,11 +67,23 @@ class BrowserVerifier:
             self._browser = None
             self._pw = None
 
-    def verify(self, url: str, mark: str) -> VerificationResult:
+    def verify(self, url: str, mark: str, headers: dict | None = None,
+               cookies: dict | None = None) -> VerificationResult:
         if self._browser is None:
             raise RuntimeError("BrowserVerifier must be used as a context manager")
         mark = str(mark)
-        page = self._browser.new_page()
+        context = None
+        if headers or cookies:
+            context = self._browser.new_context(extra_http_headers=headers or {})
+            if cookies:
+                from urllib.parse import urlparse
+                p = urlparse(url)
+                base = f"{p.scheme}://{p.netloc}"
+                context.add_cookies(
+                    [{"name": k, "value": v, "url": base} for k, v in cookies.items()])
+            page = context.new_page()
+        else:
+            page = self._browser.new_page()
         fired = {"hit": False, "msg": "", "sink": ""}
 
         def on_dialog(dialog):
@@ -108,6 +120,8 @@ class BrowserVerifier:
             pass
         try:
             page.close()
+            if context is not None:
+                context.close()
         except Exception:
             pass
         return VerificationResult(

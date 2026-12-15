@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
+from urllib.parse import urljoin
 
 from . import domdynamic, domstatic
 from .contexts import Context
@@ -25,6 +25,15 @@ from .findings import Confidence, Finding
 from .http_client import HttpClient
 from .markers import make_marker
 from .payloads import render_candidates
+from .points import (
+    DEFAULT_HEADERS,
+    CookiePoint,
+    GetParam,
+    HeaderPoint,
+    InjectionPoint,
+    PathPoint,
+    PostParam,
+)
 from .reflect import (
     SPECIALS,
     analyze_char_survival,
@@ -33,22 +42,8 @@ from .reflect import (
     extract_region,
     find_reflections,
 )
-
-
-def iter_query_params(url: str) -> list[str]:
-    seen: list[str] = []
-    for name, _ in parse_qsl(urlparse(url).query, keep_blank_values=True):
-        if name not in seen:
-            seen.append(name)
-    return seen
-
-
-def set_query_param(url: str, name: str, value: str) -> str:
-    """Return `url` with every occurrence of `name` set to `value`."""
-    parts = urlparse(url)
-    pairs = parse_qsl(parts.query, keep_blank_values=True)
-    new = [(k, value if k == name else v) for k, v in pairs]
-    return urlunparse(parts._replace(query=urlencode(new, doseq=True)))
+# re-exported for backward compatibility
+from .urlutils import iter_query_params, set_query_param  # noqa: F401
 
 
 def _exec_mark() -> str:
@@ -59,21 +54,116 @@ def _exec_mark() -> str:
 class Scanner:
     client: HttpClient
     scan_get: bool = True
+    scan_headers: bool = False
+    scan_cookies: bool = False
+    scan_path: bool = False
+    scan_post: bool = False
     scan_dom: bool = False
+    header_names: tuple = DEFAULT_HEADERS
+    cookie_names: tuple = ("xss",)
+    post_params: tuple = ()
     verifier: object | None = None   # a BrowserVerifier (optional); promotes PROBABLE -> VERIFIED
     max_verify_candidates: int = 4
     max_external_scripts: int = 8
 
     def scan_url(self, url: str) -> list[Finding]:
         findings: list[Finding] = []
-        if self.scan_get:
-            for name in iter_query_params(url):
-                f = self._scan_get_param(url, name)
-                if f:
-                    findings.append(f)
+        for point in self._points_for(url):
+            f = self._scan_point(point)
+            if f:
+                findings.append(f)
         if self.scan_dom:
             findings.extend(self._scan_dom(url))
         return findings
+
+    def _points_for(self, url: str) -> list[InjectionPoint]:
+        pts: list[InjectionPoint] = []
+        if self.scan_get:
+            pts += [GetParam(url, n) for n in iter_query_params(url)]
+        if self.scan_headers:
+            pts += [HeaderPoint(url, h) for h in self.header_names]
+        if self.scan_cookies:
+            pts += [CookiePoint(url, c) for c in self.cookie_names]
+        if self.scan_path:
+            pts.append(PathPoint(url))
+        if self.scan_post:
+            names = self.post_params or iter_query_params(url)
+            pts += [PostParam(url, n) for n in names]
+        return pts
+
+    def _scan_point(self, point: InjectionPoint) -> Finding | None:
+        # 1) canary -> reflections
+        marker = make_marker()
+        resp = point.request(self.client, marker)
+        hits = find_reflections(resp.text, marker)
+        if not hits:
+            return None
+
+        # 2) context at the first reflection
+        context = classify_context(resp.text, hits[0])
+
+        # 3) character survival probe
+        m1, m2 = make_marker("cax"), make_marker("cay")
+        probe = m1 + "".join(SPECIALS) + m2
+        presp = point.request(self.client, probe)
+        region = extract_region(presp.text, m1, m2)
+        truncated = region is None
+        if region is None:  # a special char broke the value (e.g. ';' in a cookie)
+            region = extract_region(presp.text, m1, m2, window=len(SPECIALS) + 2)
+        matrix = analyze_char_survival(region) if region is not None else None
+
+        evidence = {
+            "reflections": len(hits),
+            "status": resp.status,
+            "probe_truncated": truncated,
+            "context": context.value,
+        }
+
+        if matrix is not None and breakout_possible(context, matrix):
+            mark = _exec_mark()
+            cands = render_candidates(context, mark, matrix)
+            confidence = Confidence.PROBABLE
+            chosen = cands[0] if cands else None
+            ev = {**evidence, "exec_mark": mark, "candidates": len(cands)}
+            note = ("context breakout characters survived unencoded; browser "
+                    "verification required to confirm execution")
+
+            if self.verifier is not None and point.verifiable and cands:
+                for cand in cands[: self.max_verify_candidates]:
+                    poc = point.poc(cand)
+                    if poc is None:
+                        break
+                    try:
+                        result = self.verifier.verify(
+                            poc.url, mark, headers=poc.headers, cookies=poc.cookies)
+                    except Exception as exc:
+                        ev["verify_error"] = str(exc)
+                        break
+                    if result.executed:
+                        confidence = Confidence.VERIFIED
+                        chosen = cand
+                        ev["poc_url"] = poc.url
+                        if poc.headers:
+                            ev["poc_headers"] = poc.headers
+                        if poc.cookies:
+                            ev["poc_cookies"] = poc.cookies
+                        ev["sink"] = result.sink
+                        note = f"browser-verified execution via {result.sink}"
+                        break
+
+            return Finding(
+                url=point.base_url, parameter=point.name, vector=point.vector,
+                context=context, confidence=confidence, payload=chosen,
+                marker=marker, char_matrix=matrix, evidence=ev, note=note,
+            )
+
+        return Finding(
+            url=point.base_url, parameter=point.name, vector=point.vector,
+            context=context, confidence=Confidence.REFLECTED, payload=None,
+            marker=marker, char_matrix=matrix, evidence=evidence,
+            note="input reflected but breakout characters are encoded/stripped "
+                 "in this context",
+        )
 
     # ------------------------------------------------------------------ DOM
     def _scan_dom(self, url: str) -> list[Finding]:
@@ -137,67 +227,3 @@ class Scanner:
                         note=f"browser-verified DOM execution via {hit.sink}",
                     ))
         return findings
-
-    def _scan_get_param(self, url: str, name: str) -> Finding | None:
-        # 1) canary -> reflections
-        marker = make_marker()
-        resp = self.client.get(set_query_param(url, name, marker))
-        hits = find_reflections(resp.text, marker)
-        if not hits:
-            return None
-
-        # 2) context at the first reflection
-        context = classify_context(resp.text, hits[0])
-
-        # 3) character survival probe
-        m1, m2 = make_marker("cax"), make_marker("cay")
-        probe = m1 + "".join(SPECIALS) + m2
-        presp = self.client.get(set_query_param(url, name, probe))
-        region = extract_region(presp.text, m1, m2)
-        matrix = analyze_char_survival(region) if region is not None else None
-
-        # 4) evidence -> confidence
-        evidence = {
-            "reflections": len(hits),
-            "status": resp.status,
-            "probe_truncated": region is None,
-            "context": context.value,
-        }
-        if matrix is not None and breakout_possible(context, matrix):
-            mark = _exec_mark()
-            cands = render_candidates(context, mark, matrix)
-            confidence = Confidence.PROBABLE
-            chosen = cands[0] if cands else None
-            ev = {**evidence, "exec_mark": mark, "candidates": len(cands)}
-            note = ("context breakout characters survived unencoded; browser "
-                    "verification required to confirm execution")
-
-            # browser verification: load each PoC until one actually executes
-            if self.verifier is not None and cands:
-                for cand in cands[: self.max_verify_candidates]:
-                    poc = set_query_param(url, name, cand)
-                    try:
-                        result = self.verifier.verify(poc, mark)
-                    except Exception as exc:  # keep the PROBABLE finding
-                        ev["verify_error"] = str(exc)
-                        break
-                    if result.executed:
-                        confidence = Confidence.VERIFIED
-                        chosen = cand
-                        ev["poc_url"] = poc
-                        ev["sink"] = result.sink
-                        note = f"browser-verified execution via {result.sink}"
-                        break
-
-            return Finding(
-                url=url, parameter=name, vector="get", context=context,
-                confidence=confidence, payload=chosen, marker=marker,
-                char_matrix=matrix, evidence=ev, note=note,
-            )
-        return Finding(
-            url=url, parameter=name, vector="get", context=context,
-            confidence=Confidence.REFLECTED, payload=None, marker=marker,
-            char_matrix=matrix, evidence=evidence,
-            note="input reflected but breakout characters are encoded/stripped "
-                 "in this context",
-        )
