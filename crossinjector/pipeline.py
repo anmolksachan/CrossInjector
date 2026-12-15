@@ -57,6 +57,8 @@ def _exec_mark() -> str:
 class Scanner:
     client: HttpClient
     scan_get: bool = True
+    verifier: object | None = None   # a BrowserVerifier (optional); promotes PROBABLE -> VERIFIED
+    max_verify_candidates: int = 4
 
     def scan_url(self, url: str) -> list[Finding]:
         findings: list[Finding] = []
@@ -95,14 +97,33 @@ class Scanner:
         if matrix is not None and breakout_possible(context, matrix):
             mark = _exec_mark()
             cands = render_candidates(context, mark, matrix)
+            confidence = Confidence.PROBABLE
+            chosen = cands[0] if cands else None
+            ev = {**evidence, "exec_mark": mark, "candidates": len(cands)}
+            note = ("context breakout characters survived unencoded; browser "
+                    "verification required to confirm execution")
+
+            # browser verification: load each PoC until one actually executes
+            if self.verifier is not None and cands:
+                for cand in cands[: self.max_verify_candidates]:
+                    poc = set_query_param(url, name, cand)
+                    try:
+                        result = self.verifier.verify(poc, mark)
+                    except Exception as exc:  # keep the PROBABLE finding
+                        ev["verify_error"] = str(exc)
+                        break
+                    if result.executed:
+                        confidence = Confidence.VERIFIED
+                        chosen = cand
+                        ev["poc_url"] = poc
+                        ev["sink"] = result.sink
+                        note = f"browser-verified execution via {result.sink}"
+                        break
+
             return Finding(
                 url=url, parameter=name, vector="get", context=context,
-                confidence=Confidence.PROBABLE,
-                payload=cands[0] if cands else None, marker=marker,
-                char_matrix=matrix, evidence={**evidence, "exec_mark": mark,
-                                              "candidates": len(cands)},
-                note="context breakout characters survived unencoded; browser "
-                     "verification required to confirm execution",
+                confidence=confidence, payload=chosen, marker=marker,
+                char_matrix=matrix, evidence=ev, note=note,
             )
         return Finding(
             url=url, parameter=name, vector="get", context=context,

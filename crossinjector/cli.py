@@ -89,6 +89,16 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--allow-private", action="store_true",
                     help="permit private/loopback targets (local labs only)")
 
+    br = p.add_argument_group("browser verification")
+    br.add_argument("--browser", action="store_true",
+                    help="verify PROBABLE findings by executing them in a headless browser")
+    br.add_argument("--browser-engine", choices=["chromium", "firefox", "webkit"],
+                    default="chromium")
+    br.add_argument("--browser-timeout", type=int, default=4000,
+                    help="per-PoC navigation timeout in ms")
+    br.add_argument("--browser-headful", action="store_true",
+                    help="show the browser window (debugging)")
+
     ht = p.add_argument_group("http")
     ht.add_argument("--timeout", type=float, default=10.0)
     ht.add_argument("-H", "--header", action="append", default=[],
@@ -122,17 +132,37 @@ def main(argv: list[str] | None = None) -> int:
         proxies={"http": args.proxy, "https": args.proxy} if args.proxy else None,
         verify_tls=not args.insecure,
     )
-    scanner = Scanner(client=client)
+    def run(scanner: Scanner) -> list[Finding]:
+        out: list[Finding] = []
+        for url in urls:
+            try:
+                out.extend(scanner.scan_url(url))
+            except ScopeError as e:
+                print(colored(f"[SKIP] {e}", "yellow"), file=sys.stderr)
+            except Exception as e:  # keep scanning other targets
+                print(colored(f"[ERROR] {url}: {e}", "yellow"), file=sys.stderr)
+        return out
+
+    verifier = None
+    if args.browser:
+        from .browser import BrowserVerifier
+        if not BrowserVerifier.is_available():
+            print(colored("[!] --browser needs Playwright: pip install -e '.[browser]' "
+                          "&& playwright install chromium", "yellow"), file=sys.stderr)
+        else:
+            verifier = BrowserVerifier(engine=args.browser_engine,
+                                       timeout_ms=args.browser_timeout,
+                                       headless=not args.browser_headful)
 
     findings: list[Finding] = []
-    for url in urls:
-        try:
-            findings.extend(scanner.scan_url(url))
-        except ScopeError as e:
-            print(colored(f"[SKIP] {e}", "yellow"), file=sys.stderr)
-        except Exception as e:  # keep scanning other targets
-            print(colored(f"[ERROR] {url}: {e}", "yellow"), file=sys.stderr)
-    client.close()
+    try:
+        if verifier is not None:
+            with verifier as v:
+                findings = run(Scanner(client=client, verifier=v))
+        else:
+            findings = run(Scanner(client=client))
+    finally:
+        client.close()
 
     if args.format == "json":
         rendered = to_json(findings)

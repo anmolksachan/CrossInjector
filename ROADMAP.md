@@ -15,7 +15,7 @@ Grounded in each project's own docs/source (see notes). Used to prioritize, not 
 | Context classification | yes (body/attr/script/JSONP) | yes (html/attr/script/comment) | yes (body/attr/script) | **yes (+ template/unquoted/style)** |
 | Character/efficiency analysis | abstraction-based | Levenshtein 0-100 score | — | **per-char survival matrix** |
 | Context-aware payloads | yes | yes (fuzzing engine) | yes | **yes (matrix-filtered)** |
-| Browser verification | headless (popup/DOM/fetch) | — | Playwright | planned (M2) |
+| Browser verification | headless (popup/DOM/fetch) | — | Playwright | **yes (Playwright, M2)** |
 | DOM-XSS source/sink | yes (`--deep-domxss`) | yes (parsing) | yes | planned (M3) |
 | Stored XSS | yes (2-URL mode) | — | — | planned (M5) |
 | Blind/OAST | yes | — | — | planned (M5, opt-in) |
@@ -39,13 +39,21 @@ matrix** feeding both payload selection and confidence.
 - pytest suite: unit (classifier, matrix, payloads, scope, findings) + integration
   (local reflecting app: raw=PROBABLE, escaped=REFLECTED, non-reflecting=none).
 
-## Milestone 2 - Browser verification (Playwright)
+## Milestone 2 - Browser verification (Playwright) (DONE)
 
-- Playwright (Chromium first; Firefox/WebKit where practical) as the verifier.
-- Execution markers: `alert(<mark>)`, dialog interception, DOM-write + console + network hooks.
-- Promote PROBABLE -> VERIFIED only on a real, marker-matched execution event.
-- Reproducible PoC: original request + injection point + browser evidence.
-- Keep a `--no-browser` mode for fast reflection-only passes.
+- Playwright headless verifier (`crossinjector/browser.py`); Chromium wired, engine
+  selectable (chromium/firefox/webkit).
+- Execution markers: `alert(<mark>)` + dialog interception and console capture;
+  PROBABLE -> VERIFIED only on a real, marker-matched execution event.
+- Reproducible PoC recorded (`poc_url` + sink) in the finding evidence.
+- Off by default (`--browser` to enable); reflection-only pass is the default.
+- Tests: deterministic fake-verifier wiring tests + live headless-Chromium tests
+  (skipped if Playwright/browser absent) proving /text, /attr, /js execute and
+  escaped reflections do not.
+
+### Still open in M2 (follow-ups)
+- DOM-write / network-fetch sinks beyond dialogs; Firefox/WebKit CI coverage;
+  a persistent page pool for throughput.
 
 ## Milestone 3 - DOM-XSS intelligence
 

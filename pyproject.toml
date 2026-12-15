@@ -18,6 +18,8 @@ dependencies = [
 [project.optional-dependencies]
 # legacy single-file scanner (CrossInjector.py) extras
 legacy = ["selenium>=4.0", "webdriver-manager>=4.0", "beautifulsoup4>=4.12", "termcolor>=2.0"]
+# browser verification (then run: playwright install chromium)
+browser = ["playwright>=1.40"]
 # cli colour output
 cli = ["termcolor>=2.0"]
 # test suite

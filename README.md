@@ -70,7 +70,7 @@ Modules: `scope`, `http_client`, `markers`, `reflect`, `contexts`, `payloads/`,
 |---|---|---|
 | `reflected` | canary came back in the response | no (a lead) |
 | `probable` | reflected in a known context **and** breakout characters survived unencoded | no |
-| `verified` | a real browser executed the payload | yes *(browser milestone)* |
+| `verified` | a real headless browser executed the payload (dialog/console fired with the exec marker) | **yes** |
 | `stored` | injected on one endpoint, executed on another | yes *(milestone)* |
 | `oast` | out-of-band callback fired for a unique id | yes *(milestone)* |
 
@@ -83,6 +83,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e .            # installs the `crossinjector` command + requests
 pip install -e '.[cli]'     # add coloured output
 pip install -e '.[test]'    # add pytest to run the suite
+pip install -e '.[browser]' && playwright install chromium   # browser verification
 ```
 
 ## Usage
@@ -99,6 +100,9 @@ cat urls.txt | crossinjector --stdin --allow-subdomains --show-matrix
 
 # local lab (private IPs are blocked unless you opt in)
 crossinjector -u 'http://127.0.0.1:8000/?q=1' --allow-private
+
+# browser-verify findings in real headless Chromium (promotes PROBABLE -> VERIFIED)
+crossinjector -u 'https://target/search?q=1' --browser --format json
 ```
 
 ### CLI reference (v2 engine)
@@ -111,6 +115,9 @@ crossinjector -u 'http://127.0.0.1:8000/?q=1' --allow-private
 | `--scope-host` | allowed host (repeatable); default = hosts of the seeds |
 | `--allow-subdomains` | also allow subdomains of scope hosts |
 | `--allow-private` | permit private/loopback targets (local labs only) |
+| `--browser` | verify PROBABLE findings by executing them in headless Chromium/Firefox/WebKit |
+| `--browser-engine` | `chromium` (default), `firefox`, `webkit` |
+| `--browser-timeout` | per-PoC navigation timeout (ms) |
 | `--timeout` | per-request timeout (s) |
 | `-H, --header` | extra request header `Name: value` (repeatable) |
 | `--proxy` | proxy URL (e.g. Burp at `http://127.0.0.1:8080`) |
@@ -129,7 +136,9 @@ Exit code is `1` if any **confirmed** finding exists, else `0`.
 3. Inject a **character probe** and build the survival matrix.
 4. Decide if the characters needed to break out of that context survived; if so the
    finding is `probable` and a context-correct candidate payload is attached.
-5. Browser verification (later milestone) is what promotes a finding to `verified`.
+5. With `--browser`, each candidate PoC is loaded in a real headless browser; a
+   `verified` finding requires an actual execution event (a dialog/console carrying
+   the unique exec marker), and the reproducible `poc_url` is recorded as evidence.
 
 ## Supported injection points
 
