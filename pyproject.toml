@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crossinjector"
+version = "2.0.0-dev"
+description = "Evidence-based XSS research and testing framework"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Anmol K Sachan" }]
+keywords = ["xss", "security", "pentest", "bug-bounty", "scanner"]
+dependencies = [
+    "requests>=2.31,<3",
+]
+
+[project.optional-dependencies]
+# legacy single-file scanner (CrossInjector.py) extras
+legacy = ["selenium>=4.0", "webdriver-manager>=4.0", "beautifulsoup4>=4.12", "termcolor>=2.0"]
+# cli colour output
+cli = ["termcolor>=2.0"]
+# test suite
+test = ["pytest>=8.0"]
+
+[project.scripts]
+crossinjector = "crossinjector.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["crossinjector*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
