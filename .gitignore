@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 affected_target_name.txt
 *.egg-info/
+.DS_Store

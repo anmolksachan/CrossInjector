@@ -100,6 +100,65 @@ matrix** feeding both payload selection and confidence.
 - Best-effort Dalfox side-by-side when installed (not validated in CI here).
 - Follow-ups: OWASP-style lab corpora, validated competitor runs under equal budgets.
 
+## Milestone 8 - Client-side reflection + param mining + point-and-shoot (DONE)
+
+- **Rendered-reflection engine** (`browser.render_dom` + `pipeline`): when the
+  HTTP body shows no reflection, the identical canary -> context -> matrix ->
+  verify flow is re-run against the serialized rendered DOM. This is the lever
+  that makes SPA / framework-templated / client-written reflections visible; the
+  evidence bar is unchanged (escaped-in-DOM stays REFLECTED). Differentiator vs.
+  render-and-grep tools: the character-survival matrix runs on the *rendered* DOM.
+- **Parameter mining** (`parammine.py`): one batched probe discovers undeclared
+  reflecting params (matched in the response or the rendered DOM), so a bare URL
+  with no visible params is still testable. Fixed `set_query_param` to append a
+  missing parameter (mining depends on it).
+- **`-a/--all`**: point-and-shoot - every vector + DOM + browser + crawl + mining.
+- **Evidence-ladder UI** (`ui.py`): findings print as a proof chain (reflected ->
+  context -> survived -> executed) foregrounding the matrix; a TTY-only spinner;
+  no-findings output headlines `--all`. Deliberately not Dalfox's `[POC][V][GET]`.
+
+### Still open in M8 (follow-ups)
+- Per-point render reuse (one page load for canary+probe) to cut browser cost.
+- Promote a server-side REFLECTED to a rendered PROBABLE when a client script
+  re-injects an escaped value raw (currently the rendered pass runs only when the
+  HTTP pass finds nothing).
+
+## Milestone 9 - Browser-driven stored XSS (client-side storage) (DONE)
+
+Targets like Google XSS-game level2 store a submission in client-side state
+(`localStorage`/`PostDB`) via a form's JS handler and re-render it through
+`innerHTML`. Neither the HTTP stored flow nor the rendered-reflection pass
+reaches it. `storedbrowser.py` + `BrowserVerifier.submit_and_watch` load the
+submit page, fill its text fields with a marked payload, submit via the page's
+own handler, reload/visit the read page, and claim STORED only on a real
+execution event. Proven live against a local localStorage->innerHTML lab.
+
+### Still open in M9 (follow-ups)
+- Smarter form targeting (field semantics, multi-step/wizard forms, CSRF tokens);
+  the current driver fills all free-text fields and submits the first form, which
+  does not yet crack every SPA (e.g. XSS-game level2's exact post flow).
+
+## Milestone 10 - Input surface, evasion, CSP, scale (DONE)
+
+- **Request import** (`importers.py`): raw HTTP (Burp/Caido), HAR, and a light
+  OpenAPI reader -> `RequestSpec`s carrying method/headers/cookies/body.
+- **JSON + form-body injection** (`points.JsonParam`, `PostParam.fields`): inject
+  into every JSON leaf / form field, reusing the one evidence flow.
+- **Matrix-driven evasion** (`evasion.py`): mutate payloads around the exact
+  filtered characters (parens->backtick/entities, space->slash) + a polyglot
+  fallback for unclassifiable contexts.
+- **CSP analysis** (`csp.py`): per-finding, does the policy block the payload and
+  what are the bypass leads.
+- **Proof screenshots** on VERIFIED (`BrowserVerifier.screenshot_dir`).
+- **Concurrency** (`--threads`, `HttpClient.clone`) for the HTTP pass; **dedupe**
+  (`dedupe.py`) collapses same-signature targets; **JS-source param mining**.
+- **UX**: evidence-ladder output, TTY spinner, data-writing disclaimer, graceful
+  Ctrl-C.
+
+### Still open in M10 (follow-ups)
+- interactsh/Collaborator OAST adapters + screenshot-on-blind-fire; multipart
+  bodies; resolving OpenAPI `$ref`s; per-request auth for multi-session HARs.
+
 ## Non-goals / guardrails
 
 - No external AI APIs or required cloud services; detection stays local and deterministic.

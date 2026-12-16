@@ -19,12 +19,35 @@ for real browser execution.
 
 ---
 
+## In action
+
+Every finding is a proof chain, not a raw match. A `VERIFIED` verdict means a real
+headless browser executed the payload and a dialog fired carrying a unique marker.
+
+**Reflected XSS, confirmed by real browser execution**
+
+![Reflected XSS confirmed in a real browser](docs/images/reflected-xss.png)
+
+**Filter bypass with the character-survival matrix** - the value lands inside an
+`on*` event-handler attribute, where the browser decodes `&#39;` back to `'`
+before the JS engine runs, so the quote still breaks out:
+
+![Event-handler attribute bypass with the survival matrix](docs/images/event-handler-bypass.png)
+
+**DOM XSS, and honest confidence** - a `location.hash` sink is confirmed, while a
+separate `postMessage` sink that this run could not auto-execute stays `PROBABLE`
+rather than being overclaimed:
+
+![DOM XSS verified alongside an honest PROBABLE postMessage lead](docs/images/dom-xss.png)
+
+---
+
 ## Why it is different
 
 | Capability | Old CrossInjector | CrossInjector v2 |
 |---|---|---|
 | Detection basis | payload string in response | canary reflection + context + character matrix |
-| Context awareness | none | HTML text / comment / attribute (quoted + unquoted) / script string / template / raw script / style |
+| Context awareness | none | HTML text / comment / attribute (quoted + unquoted) / `on*` event handler / script string / template / raw script / style |
 | False-positive control | none (raw reflection flagged) | encoded/stripped characters downgrade the finding |
 | Confidence model | binary | REFLECTED → PROBABLE → VERIFIED → STORED/OAST |
 | Scope / SSRF safety | none | scheme allowlist, scope allowlist, private-IP block, per-redirect re-check |
@@ -62,7 +85,9 @@ are never suggested - which removes both false positives and wasted requests.
 ```
 
 Modules: `scope`, `http_client`, `markers`, `reflect`, `contexts`, `payloads/`,
-`findings`, `pipeline`, `cli`.
+`findings`, `pipeline`, `cli`, plus `browser` (Playwright verify), `domstatic` /
+`domdynamic` (DOM XSS), `parammine`, `crawl`, `evasion`, `csp`, `waf`, `stored` /
+`storedbrowser`, `oast`, `importers`, `dedupe`, `report` and `ui`.
 
 ## Confidence model
 
@@ -71,8 +96,8 @@ Modules: `scope`, `http_client`, `markers`, `reflect`, `contexts`, `payloads/`,
 | `reflected` | canary came back in the response | no (a lead) |
 | `probable` | reflected in a known context **and** breakout characters survived unencoded | no |
 | `verified` | a real headless browser executed the payload (dialog/console fired with the exec marker) | **yes** |
-| `stored` | injected on one endpoint, executed on another | yes *(milestone)* |
-| `oast` | out-of-band callback fired for a unique id | yes *(milestone)* |
+| `stored` | injected on one endpoint, executed on another (HTTP or browser-driven, incl. client-side storage) | yes |
+| `oast` | out-of-band callback fired for a unique id | yes |
 
 ## Install
 
@@ -107,6 +132,21 @@ crossinjector -u 'http://127.0.0.1:8000/?q=1' --allow-private
 # browser-verify findings in real headless Chromium (promotes PROBABLE -> VERIFIED)
 crossinjector -u 'https://target/search?q=1' --browser --format json
 
+# point-and-shoot: every vector + DOM + browser rendering + crawl + param mining
+crossinjector -u 'https://target/app' --all
+
+# discover an undeclared reflecting parameter (e.g. ?query=) then test it
+crossinjector -u 'https://target/search' --mine --browser
+
+# drive a scan from a captured request (raw Burp/Caido, HAR or OpenAPI)
+crossinjector --request login.req --browser --screenshot
+
+# browser-driven stored XSS on a client-side-storage app, with a proof screenshot
+crossinjector -u 'https://target/wall' --browser --stored-browser --screenshot shots/
+
+# scan a large URL list fast (dedupe collapses same-signature URLs automatically)
+cat urls.txt | crossinjector --stdin --threads 10 --format jsonl -o out.jsonl
+
 # more vectors + DOM analysis + crawl + WAF check, HTML report
 crossinjector -u 'https://target/?q=1' --headers --cookies --path --post \
   --dom --crawl 1 --waf --browser --format html -o report.html
@@ -129,6 +169,7 @@ crossinjector-bench            # add --browser to score at the VERIFIED threshol
 | `-u, --url` | single target URL |
 | `-l, --list` | file of URLs (one per line) |
 | `--stdin` | read URLs from stdin |
+| `--request FILE` | import a captured request: raw HTTP (Burp/Caido), HAR, or OpenAPI (auto-detected) |
 | `--scope-host` | allowed host (repeatable); default = hosts of the seeds |
 | `--allow-subdomains` | also allow subdomains of scope hosts |
 | `--allow-private` | permit private/loopback targets (local labs only) |
@@ -139,19 +180,52 @@ crossinjector-bench            # add --browser to score at the VERIFIED threshol
 | `--path` | test a trailing path segment |
 | `--post` / `--post-param` | test POST body fields (named, or from the query) |
 | `--crawl DEPTH` / `--max-pages` | crawl same-scope links/forms before scanning |
+| `--mine` / `--mine-wordlist` | discover hidden/undeclared reflecting parameters |
+| `--no-dedupe` | test every target (don't collapse same-path/same-param-name URLs) |
+| `-a, --all` | deep point-and-shoot: every vector + DOM + browser + crawl + mining |
 | `--waf` | fingerprint any WAF/filter on the target first |
-| `--stored-read` / `--stored-field` / `--stored-get` | stored-XSS submit→detect workflow |
+| `--stored-read` / `--stored-field` / `--stored-get` | stored-XSS submit→detect workflow (HTTP) |
+| `--stored-browser` | browser-driven stored XSS: fill & submit the form, read back, confirm (client-side storage) |
 | `--oast-url` | plant blind-XSS beacons to your operator-run collector |
 | `--browser` | verify PROBABLE findings by executing them in headless Chromium/Firefox/WebKit |
 | `--browser-engine` | `chromium` (default), `firefox`, `webkit` |
 | `--browser-timeout` | per-PoC navigation timeout (ms) |
+| `--screenshot [DIR]` | save a full-page screenshot as proof on each VERIFIED finding |
 | `--timeout` | per-request timeout (s) |
 | `-H, --header` | extra request header `Name: value` (repeatable) |
 | `--proxy` | proxy URL (e.g. Burp at `http://127.0.0.1:8080`) |
+| `--threads N` | scan up to N targets concurrently (HTTP pass only; browser stays serial) |
 | `--insecure` | skip TLS verification |
 | `--format` | `pretty` (default), `json`, `jsonl`, `sarif`, `md`, `html` |
 | `-o, --output` | write findings to a file |
-| `--show-matrix` | (pretty) show surviving characters per finding |
+| `--show-matrix` | (pretty) also show literal/encoded/stripped characters per finding |
+| `-q, --quiet` | suppress the banner, spinner and progress lines |
+
+### Output: the evidence ladder
+
+Pretty output prints each finding as a short proof chain on stdout, so you can
+see exactly how far the evidence goes:
+
+```
+  VERIFIED  query (get)
+  https://target/level1/frame?query=%3Csvg+onload%3Dalert%28215721%29%3E
+    + reflected echoed in the HTTP response
+    + context   HTML text  <div>HERE</div>
+    + survived  context breakout chars survived unencoded:  <>"'`()/;={}
+    + executed  payload ran in the browser via dialog:alert   CONFIRMED
+    payload     <svg onload=alert(215721)>
+```
+
+The `survived` step is the differentiator: the verdict follows the character
+survival matrix, not raw reflection, so an escaped reflection prints a failed
+`survived` step and stays `REFLECTED` (a lead), never a confirmed bug. When the
+reflection only appears after client-side JavaScript runs (SPAs, framework
+templating), the `reflected` step says **rendered DOM** instead of HTTP response.
+
+The banner, the progress spinner and the indented progress lines go to stderr,
+so `--format json` on stdout stays machine-clean. A scan with no findings prints
+hints (headlined by `--all`) for opening more attack surface, so an empty result
+is never misread as "safe".
 
 Exit code is `1` if any **confirmed** finding exists, else `0`.
 
@@ -163,7 +237,10 @@ Exit code is `1` if any **confirmed** finding exists, else `0`.
 3. Inject a **character probe** and build the survival matrix.
 4. Decide if the characters needed to break out of that context survived; if so the
    finding is `probable` and a context-correct candidate payload is attached.
-5. With `--browser`, each candidate PoC is loaded in a real headless browser; a
+5. If the HTTP response shows no reflection, re-run the same flow against the
+   **rendered DOM** (with `--browser`): on an SPA the canary only appears after
+   JavaScript runs, so the context and matrix are read from `document` after load.
+6. With `--browser`, each candidate PoC is loaded in a real headless browser; a
    `verified` finding requires an actual execution event (a dialog/console carrying
    the unique exec marker), and the reproducible `poc_url` is recorded as evidence.
 
@@ -171,8 +248,31 @@ Exit code is `1` if any **confirmed** finding exists, else `0`.
 
 - **Reflected XSS** across GET params, headers, cookies, path segments and POST
   fields - one shared reflection → context → matrix → verify flow per vector.
+- **Client-side / rendered reflection** - when the HTTP body carries no
+  reflection, the canary → context → matrix flow is re-run against the rendered
+  DOM, so SPA and framework-templated reflections that pure-HTTP scanners miss
+  are caught and still held to the same evidence bar.
 - **DOM XSS** - static AST source→sink taint analysis plus fragment-driven browser
   confirmation (payload never touches the server).
+- **Parameter mining** - discover undeclared reflecting parameters (one batched
+  probe, matched in the HTTP response or the rendered DOM; names are also read
+  from the app's own JavaScript) so a bare URL with no visible params still gets
+  tested.
+- **Browser-driven stored XSS** - fill and submit a page's form in a real
+  browser, read the result page back, and confirm execution - reaching stored
+  XSS held in client-side storage (localStorage) that HTTP replay cannot.
+- **Request import** - drive scans from a captured raw HTTP request (Burp/Caido),
+  a HAR, or an OpenAPI/Swagger spec, carrying method, headers, cookies and body.
+- **JSON / form body injection** - inject into each JSON leaf or form field of a
+  POST, not just GET query parameters.
+- **Matrix-driven evasion** - mutate a payload around the exact characters a
+  filter removed (parens -> backtick call or HTML entities, space -> slash),
+  justified by the survival matrix rather than blind fuzzing.
+- **CSP analysis** - parse the target's Content-Security-Policy and report, per
+  finding, whether it would block the payload and which weaknesses enable a bypass.
+- **Proof artifacts** - a full-page screenshot captured on each verified execution.
+- **Concurrency** - scan many targets in parallel (HTTP pass); smart dedupe
+  collapses same-signature URLs so a crawl is tested once, not thousands of times.
 - **Stored XSS** - submit at one endpoint, detect/execute at another; `STORED`
   requires real execution on the read page.
 - **Blind XSS (OAST)** - opt-in beacons to an operator-run collector; no default
