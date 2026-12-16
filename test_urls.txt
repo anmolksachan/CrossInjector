@@ -1,3 +1,0 @@
-http://testphp.vulnweb.com/search.php?test=query
-http://testphp.vulnweb.com/guestbook.php
-http://testphp.vulnweb.com/login.php

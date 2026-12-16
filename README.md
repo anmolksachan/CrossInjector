@@ -1,19 +1,20 @@
-# CrossInjector
+<p align="center">
+  <img src="docs/images/banner.png" alt="CrossInjector - evidence-based XSS detection engine">
+</p>
 
-**An evidence-based XSS research and testing framework.**
-Created and maintained by **Anmol K Sachan ([@FR13ND0x7F](https://twitter.com/fr13nd0x7f))**.
-
-CrossInjector is being rebuilt from a single-file reflection checker into a modular
-detection engine whose guiding principle is simple:
+<p align="center">
+  <b>An evidence-based XSS research and testing framework</b><br>
+  by <a href="https://twitter.com/fr13nd0x7f">Anmol K Sachan (@FR13ND0x7F)</a>
+</p>
 
 > A reflected string is **not** a vulnerability. Every finding carries an explicit
 > confidence level backed by evidence.
 
-The original flat "payload appears in response => VULNERABLE" approach produces
-false positives. CrossInjector v2 instead localizes where input reflects, classifies
-the rendering **context**, measures which characters survive **unencoded**, and only
-then decides whether exploitation is even possible - reserving a "confirmed" verdict
-for real browser execution.
+A flat "payload appears in response => VULNERABLE" approach produces false
+positives. CrossInjector localizes where input reflects, classifies the rendering
+**context**, measures which characters survive **unencoded**, and only then decides
+whether exploitation is even possible - reserving a "confirmed" verdict for real
+browser execution.
 
 > Use CrossInjector only against targets you are explicitly authorized to test.
 
@@ -44,7 +45,7 @@ rather than being overclaimed:
 
 ## Why it is different
 
-| Capability | Old CrossInjector | CrossInjector v2 |
+| Capability | Raw-reflection scanners | CrossInjector |
 |---|---|---|
 | Detection basis | payload string in response | canary reflection + context + character matrix |
 | Context awareness | none | HTML text / comment / attribute (quoted + unquoted) / `on*` event handler / script string / template / raw script / style |
@@ -162,7 +163,7 @@ crossinjector -u 'https://target/?q=1' --oast-url 'https://xxxx.oast.example'
 crossinjector-bench            # add --browser to score at the VERIFIED threshold
 ```
 
-### CLI reference (v2 engine)
+### CLI reference
 
 | Flag | Purpose |
 |---|---|
@@ -285,24 +286,11 @@ Exit code is `1` if any **confirmed** finding exists, else `0`.
 - **Benchmarking** - `crossinjector-bench` scores detection against ground-truth
   local fixtures (precision/recall/F1, false positives counted).
 
-## Roadmap
-
-See [ROADMAP.md](ROADMAP.md) for the full milestone plan (browser verification with
-Playwright, DOM-XSS source/sink analysis, stored-XSS workflow, optional OAST, WAF
-intelligence, crawling/parameter mining, SARIF/HTML/Markdown reporting, and benchmarking
-against controlled test applications).
-
 ## Security considerations
 
 - Private/loopback targets are blocked unless `--allow-private` is set.
 - Only `http`/`https` schemes are requested; redirects are re-validated against scope.
 - Response bodies are size-capped. No telemetry, no hardcoded keys, no external services.
-
-## The original single-file tool
-
-The classic scanner remains as [`CrossInjector.py`](CrossInjector.py) for reference and
-for the Selenium-based cookie/fragment checks not yet ported. Install its extras with
-`pip install -e '.[legacy]'`.
 
 ## Contributing
 

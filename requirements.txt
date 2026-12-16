@@ -1,7 +1,0 @@
-# Dependencies for the LEGACY single-file scanner (CrossInjector.py).
-# For the v2 engine use: pip install -e .   (see pyproject.toml / README)
-requests
-selenium
-webdriver_manager
-termcolor
-beautifulsoup4
