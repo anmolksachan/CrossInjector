@@ -25,6 +25,13 @@ class Context(str, Enum):
     SCRIPT_STRING_SINGLE = "script_string_single"   # var x = 'HERE'
     SCRIPT_TEMPLATE = "script_template"             # var x = `HERE`
 
+    # event-handler attributes: <img onload="f('HERE')"> etc. The browser
+    # HTML-decodes entities in an attribute value BEFORE the JS engine parses it,
+    # so &#39; becomes a live ' here - an HTML-encoded quote still breaks out.
+    EVENT_BLOCK = "event_block"                 # <img onload="HERE"> (bare JS)
+    EVENT_STRING_SINGLE = "event_string_single" # <img onload="f('HERE')">
+    EVENT_STRING_DOUBLE = "event_string_double" # <img onload='f("HERE")'>
+
     # style / url
     STYLE_BLOCK = "style_block"        # <style> HERE </style>
 
@@ -42,6 +49,16 @@ class Context(str, Enum):
             Context.SCRIPT_STRING_DOUBLE,
             Context.SCRIPT_STRING_SINGLE,
             Context.SCRIPT_TEMPLATE,
+        }
+
+    @property
+    def in_event_handler(self) -> bool:
+        """Reflection sits inside an on* attribute, i.e. a JS-executing context
+        where the browser decodes HTML entities before JS parsing."""
+        return self in {
+            Context.EVENT_BLOCK,
+            Context.EVENT_STRING_SINGLE,
+            Context.EVENT_STRING_DOUBLE,
         }
 
     @property

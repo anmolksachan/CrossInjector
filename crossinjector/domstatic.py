@@ -28,6 +28,8 @@ SOURCE_PATHS = (
     "location", "window.location", "document.location",
     "document.URL", "document.documentURI", "document.baseURI",
     "document.referrer", "document.cookie", "window.name", "history.state",
+    # client-side storage: attacker-influenced in stored/DOM scenarios
+    "localStorage", "sessionStorage",
 )
 
 # call sinks -> (category, index of the dangerous argument; -1 = any/all)
@@ -258,11 +260,77 @@ def _analyze_regex(code, origin):
     return flows
 
 
+# ----------------------------------------------------------------------------
+# pattern-based detectors for sinks taint-tracking can't easily follow:
+# postMessage handlers, framework HTML bindings, prototype-pollution gadgets.
+# Conservative: each requires a strong co-occurring signal, and every flow is a
+# PROBABLE lead that still needs browser confirmation (same as other DOM flows).
+# ----------------------------------------------------------------------------
+
+_MSG_LISTENER_RE = re.compile(
+    r"addEventListener\s*\(\s*['\"]message['\"]|onmessage\s*=", re.I)
+_HTML_SINK_RE = re.compile(
+    r"(\b(innerHTML|outerHTML|insertAdjacentHTML)\b|"
+    r"document\s*\.\s*write(?:ln)?|\beval\s*\(|new\s+Function\s*\(|"
+    # jQuery HTML-insertion methods: each parses its argument as HTML, so a tainted
+    # value reaching any of them is a DOM-XSS sink (e.g. $('body').append(e.data)).
+    # No leading \b - these follow a ')' or identifier, not a word boundary.
+    r"\.\s*(html|append|prepend|after|before|replaceWith|wrap|wrapInner|"
+    r"appendTo|prependTo|insertAfter|insertBefore)\s*\()", re.I)
+_FRAMEWORK_SINKS = (
+    (re.compile(r"dangerouslySetInnerHTML"), "React dangerouslySetInnerHTML"),
+    (re.compile(r"\bv-html\b"), "Vue v-html"),
+    (re.compile(r"ng-bind-html|\[innerHTML\]\s*="), "Angular innerHTML binding"),
+    (re.compile(r"\$sce\s*\.\s*trustAsHtml"), "Angular trustAsHtml"),
+)
+_PROTO_POLLUTION_RE = re.compile(
+    r"(\$\.extend\s*\(\s*true|jQuery\.extend\s*\(\s*true|_\.merge(Deep)?\s*\(|"
+    r"\b(deepmerge|deepMerge|setByPath|setValue)\s*\(|__proto__|constructor\s*\.\s*prototype)")
+
+
+def _pattern_flows(code, origin):
+    """Flows for postMessage handlers, framework HTML sinks and prototype-
+    pollution gadgets - each a clearly-labelled lead to confirm in the browser."""
+    flows: list[DomFlow] = []
+    lines = code.splitlines()
+
+    def first_line(rx):
+        for i, ln in enumerate(lines, 1):
+            if rx.search(ln):
+                return i, ln.strip()[:200]
+        return 0, ""
+
+    if _MSG_LISTENER_RE.search(code) and _HTML_SINK_RE.search(code):
+        ln, snip = first_line(_HTML_SINK_RE)
+        flows.append(DomFlow(
+            source="postMessage (event.data)", sink="HTML/exec sink", category="html",
+            line=ln, snippet=snip, origin=origin))
+
+    for rx, label in _FRAMEWORK_SINKS:
+        m = rx.search(code)
+        if m:
+            ln, snip = first_line(rx)
+            flows.append(DomFlow(
+                source="(framework-bound value)", sink=label, category="html",
+                line=ln, snippet=snip, origin=origin))
+
+    if _PROTO_POLLUTION_RE.search(code):
+        ln, snip = first_line(_PROTO_POLLUTION_RE)
+        flows.append(DomFlow(
+            source="(user-controlled keys)", sink="prototype-pollution gadget",
+            category="exec", line=ln, snippet=snip, origin=origin))
+    return flows
+
+
 def analyze_js(code, origin="inline"):
     """Return DOM source->sink flows found in a single block of JavaScript."""
-    if HAVE_ESPRIMA:
-        return _analyze_ast(code, origin)
-    return _analyze_regex(code, origin)
+    flows = _analyze_ast(code, origin) if HAVE_ESPRIMA else _analyze_regex(code, origin)
+    # append pattern-based leads, de-duplicated against taint flows by (sink,line)
+    have = {(f.sink, f.line) for f in flows}
+    for f in _pattern_flows(code, origin):
+        if (f.sink, f.line) not in have:
+            flows.append(f)
+    return flows
 
 
 # ----------------------------------------------------------------------------
@@ -296,9 +364,22 @@ def iter_scripts(html):
 
 
 def analyze_html(html):
-    """Analyze inline scripts of an HTML document (external scripts: see pipeline)."""
+    """Analyze inline scripts of an HTML document (external scripts: see pipeline).
+    Also scans the markup for framework HTML bindings (v-html, Angular/React), which
+    live in templates rather than <script> blocks."""
     flows: list[DomFlow] = []
     for origin, code, src in iter_scripts(html):
         if code:
             flows.extend(analyze_js(code, origin))
+    have = {(f.sink, f.line) for f in flows}
+    for rx, label in _FRAMEWORK_SINKS:
+        m = rx.search(html)
+        if m:
+            line = html[:m.start()].count("\n") + 1
+            snip = html.splitlines()[line - 1].strip()[:200] if line <= len(
+                html.splitlines()) else ""
+            if (label, line) not in have:
+                flows.append(DomFlow(source="(framework-bound value)", sink=label,
+                                     category="html", line=line, snippet=snip,
+                                     origin="markup"))
     return flows

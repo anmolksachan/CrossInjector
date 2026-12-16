@@ -16,10 +16,14 @@ def iter_query_params(url: str) -> list[str]:
 
 
 def set_query_param(url: str, name: str, value: str) -> str:
-    """Return `url` with every occurrence of `name` set to `value`."""
+    """Return `url` with `name` set to `value`: every existing occurrence is
+    replaced, and if `name` is absent it is appended. (Param mining relies on the
+    append behaviour to inject into a parameter the URL did not originally have.)"""
     parts = urlparse(url)
     pairs = parse_qsl(parts.query, keep_blank_values=True)
     new = [(k, value if k == name else v) for k, v in pairs]
+    if not any(k == name for k, _ in pairs):
+        new.append((name, value))
     return urlunparse(parts._replace(query=urlencode(new, doseq=True)))
 
 

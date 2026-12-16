@@ -15,6 +15,17 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 import pytest
 
 
+def _flatten_json(obj):
+    if isinstance(obj, dict):
+        for v in obj.values():
+            yield from _flatten_json(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _flatten_json(v)
+    else:
+        yield obj
+
+
 def _post_body(environ):
     try:
         size = int(environ.get("CONTENT_LENGTH") or 0)
@@ -48,6 +59,21 @@ def app(environ, start_response):
     elif path == "/postecho":
         v = _post_body(environ).get("q", [""])[0]
         body = f"<html><body><div>{v}</div></body></html>"
+    elif path == "/jsonecho":
+        # reflect a JSON body's values back into HTML (raw), so JSON-leaf
+        # injection can be exercised end to end
+        try:
+            size = int(environ.get("CONTENT_LENGTH") or 0)
+        except ValueError:
+            size = 0
+        raw = environ["wsgi.input"].read(size).decode("utf-8", "replace") if size else ""
+        import json as _j
+        try:
+            data = _j.loads(raw)
+            flat = " ".join(str(x) for x in _flatten_json(data))
+        except Exception:
+            flat = ""
+        body = f"<html><body><div>{flat}</div></body></html>"
     elif path == "/safe":
         body = f"<html><body><div>{html.escape(q)}</div></body></html>"
     elif path == "/attr":
@@ -65,6 +91,30 @@ def app(environ, start_response):
         body = ("<html><body><div id=o></div><script>"
                 "document.getElementById('o').textContent=location.hash;"
                 "</script></body></html>")
+    elif path == "/spa_stored":
+        # client-side STORED XSS: a form handler writes to localStorage and the
+        # page re-renders stored posts via innerHTML (the XSS-game level2 shape).
+        body = (
+            "<html><body>"
+            "<form id=f><textarea name=msg></textarea>"
+            "<button type=submit>Post</button></form>"
+            "<div id=out></div>"
+            "<script>"
+            "function render(){var p=JSON.parse(localStorage.getItem('posts')||'[]');"
+            "document.getElementById('out').innerHTML="
+            "p.map(function(x){return '<div>'+x+'</div>';}).join('');}"
+            "document.getElementById('f').addEventListener('submit',function(e){"
+            "e.preventDefault();"
+            "var p=JSON.parse(localStorage.getItem('posts')||'[]');"
+            "p.push(document.querySelector('[name=msg]').value);"
+            "localStorage.setItem('posts',JSON.stringify(p));render();});"
+            "render();"
+            "</script></body></html>")
+    elif path == "/spa":
+        # a client-rendered shell: the ?q= value is NOT in the HTTP body (a real
+        # SPA would inject it via JS). The rendered-DOM pass is what catches it.
+        body = ('<html><body><div id="root"></div>'
+                '<script src="/static/app.js"></script></body></html>')
     else:
         body = "<html><body><div>static</div></body></html>"
     start_response("200 OK", [("Content-Type", "text/html; charset=utf-8")])
@@ -102,6 +152,12 @@ def server():
     _, port = srv.server_address
     yield f"http://127.0.0.1:{port}"
     srv.shutdown()
+
+
+@pytest.fixture(scope="session")
+def spa_server(server):
+    """Same app as `server`; use its /spa route for client-rendered-shell tests."""
+    return server
 
 
 _STORE = {"comment": ""}

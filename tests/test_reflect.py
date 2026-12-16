@@ -87,3 +87,51 @@ def test_breakout_possible():
     safe = analyze_char_survival("&lt;&gt;&quot;")
     assert breakout_possible(Context.HTML_TEXT, safe) is False
     assert breakout_possible(Context.ATTR_DOUBLE, safe) is False
+
+    # event-handler injection: a surviving quote is enough even when < > are
+    # encoded (the sudo.co.il level2 shape: value="AAA"<b&gt; -> " survives, > not)
+    quote_only = analyze_char_survival('"<&gt;')
+    assert breakout_possible(Context.ATTR_DOUBLE, quote_only) is True
+    assert breakout_possible(Context.HTML_TEXT, quote_only) is False  # needs >
+    # but a fully-escaped quote stays unexploitable
+    esc_quote = analyze_char_survival("&quot;&lt;&gt;")
+    assert breakout_possible(Context.ATTR_DOUBLE, esc_quote) is False
+
+    # raw <script> block: already executable JS, a function call is enough -
+    # no </script> break-out needed (so < and / may be stripped)
+    parens = analyze_char_survival("()")
+    assert breakout_possible(Context.SCRIPT_BLOCK, parens) is True
+    noparens = analyze_char_survival("[stripped]")
+    assert breakout_possible(Context.SCRIPT_BLOCK, noparens) is False
+
+
+def test_js_string_escaped_quote_is_not_survived():
+    # the sudo level5-2 shape: server reflects ' as \' inside a JS string. The
+    # quote is PRESENT but neutralised - the matrix must NOT call it 'survived',
+    # or the tool would show a false green checkmark (a reputation risk).
+    region = "\\';alert(1);\\/\\/"          # what \'...  looks like reflected
+    m = analyze_char_survival(region, context=Context.SCRIPT_STRING_SINGLE)
+    assert m.status["'"] == "escaped"
+    assert m.survived("'") is False         # the key truthfulness assertion
+    # here a literal backslash is also present (our probe's \ came back raw), so the
+    # string IS breakable by injecting \ -> honest PROBABLE, not a false 'survived'
+    assert m.survived("\\") is True
+    assert breakout_possible(Context.SCRIPT_STRING_SINGLE, m) is True
+
+
+def test_js_string_fully_neutralised_quote_cannot_break_out():
+    # quote HTML-encoded and no injectable backslash -> genuinely not exploitable
+    region = "&#39;alert(1)&#39;"
+    m = analyze_char_survival(region, context=Context.SCRIPT_STRING_SINGLE)
+    assert m.survived("'") is False
+    assert m.survived("\\") is False
+    assert breakout_possible(Context.SCRIPT_STRING_SINGLE, m) is False
+
+
+def test_html_attr_backslash_quote_still_breaks_out():
+    # HTML attributes do NOT use backslash escaping: \" still closes the attribute,
+    # so the escaped-quote logic must NOT fire outside JS-string contexts.
+    region = '\\"><img>'
+    m = analyze_char_survival(region, context=Context.ATTR_DOUBLE)
+    assert m.status['"'] == "literal"
+    assert breakout_possible(Context.ATTR_DOUBLE, m) is True

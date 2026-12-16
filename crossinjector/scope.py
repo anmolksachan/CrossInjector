@@ -60,6 +60,15 @@ class Scope:
         host = urlparse(url).hostname or ""
         if host in self.hosts:
             return True
+        # www. and the bare apex are the same site; accept either way round,
+        # always (not gated on allow_subdomains) - refusing www.example.com when
+        # example.com was given just makes the tool miss findings on the same host
+        if any(self._apex(host) == self._apex(h) for h in self.hosts):
+            return True
         if self.allow_subdomains:
             return any(host == h or host.endswith("." + h) for h in self.hosts)
         return False
+
+    @staticmethod
+    def _apex(host: str) -> str:
+        return host[4:] if host.startswith("www.") else host

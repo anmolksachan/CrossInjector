@@ -36,11 +36,22 @@ class HttpClient:
     max_redirects: int = 5
     user_agent: str = DEFAULT_UA
     headers: dict[str, str] = field(default_factory=dict)
+    cookies: dict[str, str] = field(default_factory=dict)
     proxies: dict[str, str] | None = None
     verify_tls: bool = True
 
     def __post_init__(self) -> None:
         self._session = requests.Session()
+
+    def clone(self) -> "HttpClient":
+        """A copy with its own requests.Session (so it can run on another thread).
+        Scope and config are shared; only the session is independent."""
+        return HttpClient(
+            scope=self.scope, timeout=self.timeout, max_bytes=self.max_bytes,
+            max_redirects=self.max_redirects, user_agent=self.user_agent,
+            headers=dict(self.headers), cookies=dict(self.cookies),
+            proxies=self.proxies, verify_tls=self.verify_tls,
+        )
 
     def close(self) -> None:
         self._session.close()
@@ -62,6 +73,8 @@ class HttpClient:
         """Issue a request, following redirects manually with scope re-checks."""
         self.scope.validate(url)
         hdrs = {"User-Agent": self.user_agent, **self.headers, **(headers or {})}
+        if self.cookies:
+            cookies = {**self.cookies, **(cookies or {})}
         current = url
         for _ in range(self.max_redirects + 1):
             resp = self._session.request(

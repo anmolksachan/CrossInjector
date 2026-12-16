@@ -19,7 +19,7 @@ import secrets
 from dataclasses import dataclass
 from urllib.parse import urljoin
 
-from . import domdynamic, domstatic
+from . import domdynamic, domstatic, evasion
 from .contexts import Context
 from .findings import Confidence, Finding
 from .http_client import HttpClient
@@ -58,12 +58,15 @@ class Scanner:
     scan_cookies: bool = False
     scan_path: bool = False
     scan_post: bool = False
+    scan_json: bool = False
     scan_dom: bool = False
     header_names: tuple = DEFAULT_HEADERS
     cookie_names: tuple = ("xss",)
     post_params: tuple = ()
+    post_fields: dict | None = None      # other form fields to carry on POST
+    json_body: object | None = None      # parsed JSON template to inject leaves of
     verifier: object | None = None   # a BrowserVerifier (optional); promotes PROBABLE -> VERIFIED
-    max_verify_candidates: int = 4
+    max_verify_candidates: int = 12  # base candidates + matrix-driven evasion variants
     max_external_scripts: int = 8
 
     def scan_url(self, url: str) -> list[Finding]:
@@ -88,40 +91,83 @@ class Scanner:
             pts.append(PathPoint(url))
         if self.scan_post:
             names = self.post_params or iter_query_params(url)
-            pts += [PostParam(url, n) for n in names]
+            pts += [PostParam(url, n, fields=self.post_fields) for n in names]
+        if self.scan_json and self.json_body is not None:
+            from .points import JsonParam, json_leaf_paths
+            pts += [JsonParam(url, self.json_body, path)
+                    for path in json_leaf_paths(self.json_body)]
         return pts
 
     def _scan_point(self, point: InjectionPoint) -> Finding | None:
-        # 1) canary -> reflections
+        # First, the cheap server-side pass: does the canary come back in the
+        # HTTP response body? This is the classic reflection path.
+        f = self._reflect_and_build(
+            point, fetch=lambda v: self._fetch_http(point, v), source="http")
+        if f is not None:
+            return f
+
+        # Nothing in the HTTP body. On an SPA / framework-templated / DOM-driven
+        # page the reflection only exists after JavaScript runs, so re-run the
+        # exact same evidence flow against the *rendered* DOM. Gated on a browser
+        # being attached (--browser); a verifier without render_dom is skipped.
+        render = getattr(self.verifier, "render_dom", None)
+        if render is not None and point.verifiable and point.poc("probe") is not None:
+            return self._reflect_and_build(
+                point, fetch=lambda v: self._fetch_rendered(point, v, render),
+                source="dom-rendered")
+        return None
+
+    def _fetch_http(self, point: InjectionPoint, value: str):
+        resp = point.request(self.client, value)
+        return resp.text, resp.status
+
+    def _fetch_rendered(self, point: InjectionPoint, value: str, render):
+        poc = point.poc(value)
+        if poc is None:
+            return None, None
+        return render(poc.url, poc.headers, poc.cookies), None
+
+    def _reflect_and_build(self, point: InjectionPoint, fetch, source: str
+                           ) -> Finding | None:
+        # 1) canary -> reflections (in whichever HTML `fetch` returns)
         marker = make_marker()
-        resp = point.request(self.client, marker)
-        hits = find_reflections(resp.text, marker)
+        html, status = fetch(marker)
+        if not html:
+            return None
+        hits = find_reflections(html, marker)
         if not hits:
             return None
 
         # 2) context at the first reflection
-        context = classify_context(resp.text, hits[0])
+        context = classify_context(html, hits[0])
 
         # 3) character survival probe
         m1, m2 = make_marker("cax"), make_marker("cay")
         probe = m1 + "".join(SPECIALS) + m2
-        presp = point.request(self.client, probe)
-        region = extract_region(presp.text, m1, m2)
-        truncated = region is None
-        if region is None:  # a special char broke the value (e.g. ';' in a cookie)
-            region = extract_region(presp.text, m1, m2, window=len(SPECIALS) + 2)
-        matrix = analyze_char_survival(region) if region is not None else None
+        phtml, _ = fetch(probe)
+        region = None
+        truncated = False
+        if phtml:
+            region = extract_region(phtml, m1, m2)
+            truncated = region is None
+            if region is None:  # a special char broke the value (e.g. ';' in a cookie)
+                region = extract_region(phtml, m1, m2, window=len(SPECIALS) + 2)
+        matrix = (analyze_char_survival(region, context=context)
+                  if region is not None else None)
 
         evidence = {
             "reflections": len(hits),
-            "status": resp.status,
             "probe_truncated": truncated,
             "context": context.value,
+            "source": source,
         }
+        if status is not None:
+            evidence["status"] = status
 
         if matrix is not None and breakout_possible(context, matrix):
             mark = _exec_mark()
-            cands = render_candidates(context, mark, matrix)
+            cands = evasion.expand(render_candidates(context, mark, matrix),
+                                   context, matrix, mark)
             confidence = Confidence.PROBABLE
             chosen = cands[0] if cands else None
             ev = {**evidence, "exec_mark": mark, "candidates": len(cands)}
@@ -129,10 +175,13 @@ class Scanner:
                     "verification required to confirm execution")
 
             if self.verifier is not None and point.verifiable and cands:
+                tried = 0
+                ev["verify_attempted"] = True
                 for cand in cands[: self.max_verify_candidates]:
                     poc = point.poc(cand)
                     if poc is None:
                         break
+                    tried += 1
                     try:
                         result = self.verifier.verify(
                             poc.url, mark, headers=poc.headers, cookies=poc.cookies)
@@ -148,8 +197,16 @@ class Scanner:
                         if poc.cookies:
                             ev["poc_cookies"] = poc.cookies
                         ev["sink"] = result.sink
+                        if getattr(result, "screenshot", ""):
+                            ev["screenshot"] = result.screenshot
                         note = f"browser-verified execution via {result.sink}"
                         break
+                else:
+                    ev["verify_tried"] = tried
+                    note = ("context breakout characters survived unencoded, but the "
+                            f"browser did not observe execution across {tried} payload(s) "
+                            "- a filter (keyword, whitespace or encoding) likely defeats "
+                            "the standard payloads; worth a manual look")
 
             return Finding(
                 url=point.base_url, parameter=point.name, vector=point.vector,
@@ -208,8 +265,17 @@ class Scanner:
             hit = domdynamic.verify_fragment(self.verifier, url, mark)
             if hit is not None:
                 upgraded = False
+                # A fragment hit proves delivery via location.hash/URL, so it may
+                # only upgrade a finding whose SOURCE is URL/location-based. It must
+                # not be pinned onto, say, a postMessage finding (a different vector
+                # this run did not exercise) - that would mislabel the PoC.
+                def _url_sourced(fnd):
+                    src = (fnd.parameter or "").lower()
+                    return any(k in src for k in (
+                        "location", "hash", "url", "referrer", "fragment", "document.uri"))
                 for fnd in findings:
-                    if fnd.evidence.get("sink_category") in ("html", "exec"):
+                    if (fnd.evidence.get("sink_category") in ("html", "exec")
+                            and _url_sourced(fnd)):
                         fnd.confidence = Confidence.VERIFIED
                         fnd.payload = hit.payload
                         fnd.evidence["poc_url"] = hit.poc_url
