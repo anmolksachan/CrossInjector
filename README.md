@@ -4,7 +4,8 @@
 
 <p align="center">
   <b>An evidence-based XSS research and testing framework</b><br>
-  by <a href="https://twitter.com/fr13nd0x7f">Anmol K Sachan (@FR13ND0x7F)</a>
+  by <a href="https://twitter.com/fr13nd0x7f">Anmol K Sachan (@FR13ND0x7F)</a><br>
+  Writeup: <a href="https://anmolksachan.medium.com/a-reflection-is-not-a-vulnerability-be035600464e">A reflection is not a vulnerability</a>
 </p>
 
 > A reflected string is **not** a vulnerability. Every finding carries an explicit
